@@ -1,0 +1,598 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Click to Generate Prime Numbers Parallel</title>
+<style>
+  :root { --red: #ff0000; --yellow: #ffff00; --green: #00a000; }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; background: #000; color: var(--yellow); overflow: hidden;
+    font-family: "Segoe UI", "Microsoft Sans Serif", Arial, Helvetica, sans-serif;
+  }
+  body { display: flex; flex-direction: column; }
+  header {
+    display: grid;
+    grid-template-columns: minmax(170px, .9fr) auto minmax(220px, 1.3fr) minmax(220px, 1.3fr) minmax(150px, .8fr) minmax(150px, .8fr);
+    border-bottom: 8px solid var(--red);
+    user-select: none; -webkit-user-select: none;
+  }
+  header > div {
+    border-right: 8px solid var(--red); padding: 10px 16px 12px;
+    display: flex; flex-direction: column; justify-content: center; min-width: 0;
+  }
+  header > div:last-child { border-right: 0; }
+  .title { font-size: clamp(15px, 1.5vw, 28px); white-space: nowrap; }
+  .value {
+    font-size: clamp(16px, 1.45vw, 26px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    font-variant-numeric: tabular-nums; margin-top: 6px;
+  }
+  .green .title, .green .value { color: var(--green); }
+  #prime-box {
+    cursor: pointer; border: 1px solid #aaa; padding: 2px 8px; border-radius: 2px;
+  }
+  #prime-box:hover { border-color: #fff; background: #0d0d00; }
+  .procs label { font-size: clamp(14px, 1.15vw, 20px); }
+  .procs input[type=range] { width: 100%; margin-top: 12px; accent-color: #3a8eea; cursor: pointer; }
+  .checks { gap: 10px; }
+  .checks label { display: flex; align-items: center; gap: 8px; font-size: clamp(14px, 1.1vw, 20px); cursor: pointer; white-space: nowrap; }
+  .checks input { width: 16px; height: 16px; cursor: pointer; accent-color: #3a8eea; }
+  .checks label.disabled { opacity: .45; cursor: not-allowed; }
+  #grid-wrap { position: relative; flex: 1; min-height: 0; cursor: pointer; }
+  #grid { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #msg {
+    position: absolute; left: 50%; top: 40%; transform: translate(-50%, -50%);
+    color: #777; font-size: 16px; text-align: center; pointer-events: none; line-height: 1.6;
+  }
+  #help-btn {
+    position: fixed; right: 12px; bottom: 10px; width: 34px; height: 34px; border-radius: 50%;
+    border: 1px solid #444; background: #111; color: #aaa; font: bold 18px/1 sans-serif; cursor: pointer; opacity: .7;
+  }
+  #help-btn:hover, #help-btn:focus-visible { opacity: 1; color: #fff; }
+  #help {
+    position: fixed; inset: 0; background: rgba(0,0,0,.85); display: none;
+    align-items: center; justify-content: center; z-index: 10;
+  }
+  #help.open { display: flex; }
+  .card {
+    background: #111; border: 2px solid var(--red); border-radius: 10px; color: #ddd;
+    padding: 22px 28px; max-width: 620px; width: calc(100% - 32px); max-height: calc(100% - 32px); overflow: auto;
+    font-size: 15px; line-height: 1.5;
+  }
+  .card h2 { margin: 0 0 10px; color: var(--yellow); font-weight: normal; }
+  .card table { border-collapse: collapse; width: 100%; }
+  .card td { padding: 4px 0; vertical-align: top; }
+  .card td:first-child { color: #5cc8ff; white-space: nowrap; padding-right: 18px; }
+  .card p { color: #aaa; font-size: 14px; margin: 12px 0 0; }
+  .card .buttons { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+  .card button {
+    background: #222; color: #eee; border: 1px solid #555; border-radius: 5px; padding: 6px 12px;
+    font: inherit; cursor: pointer;
+  }
+  .card button:hover { border-color: #aaa; }
+  kbd { border: 1px solid #555; border-bottom-width: 2px; border-radius: 4px; padding: 0 6px; background: #222; font-family: inherit; font-size: .9em; }
+  @media (max-width: 1000px) {
+    header { grid-template-columns: 1fr 1fr; }
+    header > div { border-right: 0; border-bottom: 2px solid #400; }
+    header > div:nth-child(odd) { border-right: 4px solid var(--red); }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="procs">
+    <label for="procs" id="procs-label">Processors: 1</label>
+    <input type="range" id="procs" min="1" max="4" value="4">
+  </div>
+  <div class="checks">
+    <label id="file-label" title="Also write every prime to a text file (Chrome / Edge)"><input type="checkbox" id="chk-file"> File</label>
+    <label><input type="checkbox" id="chk-display" checked> Display</label>
+  </div>
+  <div>
+    <div class="title">Prime Number</div>
+    <div class="value" id="prime-box" title="Click to start or stop">0</div>
+  </div>
+  <div>
+    <div class="title">Number of Primes Generated</div>
+    <div class="value" id="count">0</div>
+  </div>
+  <div class="green">
+    <div class="title">Running Time</div>
+    <div class="value" id="time">000.00:00:00</div>
+  </div>
+  <div class="green">
+    <div class="title">Primes per Second</div>
+    <div class="value" id="rate">0</div>
+  </div>
+</header>
+<div id="grid-wrap" title="Click to start or stop">
+  <canvas id="grid"></canvas>
+  <div id="msg">Click the Prime Number box (or anywhere here) to generate prime numbers<br>Press <b>?</b> for help</div>
+</div>
+<button id="help-btn" title="Help (?)" aria-label="Help">?</button>
+
+<div id="help" role="dialog" aria-modal="true" aria-labelledby="help-title">
+  <div class="card">
+    <h2 id="help-title">Very Large Prime Numbers Parallel</h2>
+    <table>
+      <tr><td>Click Prime Number box</td><td>Start or stop (clicking the scrolling numbers works too)</td></tr>
+      <tr><td><kbd>Space</kbd> / <kbd>Enter</kbd></td><td>Start or stop</td></tr>
+      <tr><td>Processors slider, <kbd>+</kbd> / <kbd>&minus;</kbd></td><td>How many CPU cores to use; changes take effect while running</td></tr>
+      <tr><td>Display, <kbd>D</kbd></td><td>Show or hide the scrolling primes</td></tr>
+      <tr><td>File, <kbd>F</kbd></td><td>Also append every prime to a text file you pick (Chrome and Edge only; set it before starting)</td></tr>
+      <tr><td><kbd>R</kbd></td><td>Reset back to zero (asks first)</td></tr>
+      <tr><td><kbd>?</kbd> / <kbd>H</kbd>, <kbd>Esc</kbd></td><td>Show / close this help</td></tr>
+    </table>
+    <p>Your place (next number, last prime, count and total running time) is saved in this browser
+      every couple of seconds, when you stop, and when you close the page. You can also carry it
+      to or from the desktop app's <code>C:\PrimeNumbers\progress.json</code>:</p>
+    <div class="buttons">
+      <button id="btn-import">Load progress.json&hellip;</button>
+      <button id="btn-export">Save progress.json</button>
+      <button id="btn-close">Close</button>
+    </div>
+    <input type="file" id="import-file" accept=".json,application/json" hidden>
+  </div>
+</div>
+
+<script>
+"use strict";
+
+/* =============================================================================================
+   Sieve worker. Each job sieves one segment of SEG odd numbers (start, start+2, ...) with a
+   segmented Sieve of Eratosthenes. Jobs are independent, so one worker per "processor" runs in
+   parallel; the page commits finished segments strictly in order, so the saved place is exact.
+   The same code also runs on the page itself if the browser refuses to create workers.
+   ============================================================================================= */
+function sieveWorker(self) {
+  let base = new Uint32Array(0), baseLimit = 0, buf = null;
+
+  function ensureBase(limit) {                      // odd primes 3, 5, 7, ... up to limit
+    if (limit <= baseLimit) return;
+    const lim = Math.max(limit, baseLimit * 2, 65536);
+    const size = Math.floor(lim / 2) + 1;           // index i stands for 2i + 1
+    const c = new Uint8Array(size);
+    const out = [];
+    for (let i = 1; i < size; i++) {
+      if (c[i]) continue;
+      const p = 2 * i + 1;
+      out.push(p);
+      for (let j = (p * p - 1) / 2; j < size; j += p) c[j] = 1;
+    }
+    base = Uint32Array.from(out);
+    baseLimit = lim;
+  }
+
+  self.onmessage = function (ev) {
+    const { id, start, odds, keep, text } = ev.data;
+    if (!buf || buf.length < odds) buf = new Uint8Array(odds); else buf.fill(0, 0, odds);
+    const hi = start + 2 * (odds - 1);
+    ensureBase(Math.floor(Math.sqrt(hi)) + 2);
+
+    for (let k = 0; k < base.length; k++) {
+      const p = base[k], pp = p * p;
+      if (pp > hi) break;
+      let first;
+      if (pp >= start) first = pp;
+      else {
+        const r = start % p;
+        first = r === 0 ? start : start + (p - r);
+        if (first % 2 === 0) first += p;
+      }
+      for (let i = (first - start) / 2; i < odds; i += p) buf[i] = 1;
+    }
+
+    let count = 0, lastIdx = -1, parts = text ? [] : null;
+    for (let j = 0; j < odds; j++) {
+      if (buf[j] === 0) {
+        count++; lastIdx = j;
+        if (parts) parts.push(start + 2 * j);
+      }
+    }
+    const tail = [];
+    for (let j = lastIdx; j >= 0 && tail.length < keep; j--) if (buf[j] === 0) tail.push(start + 2 * j);
+    tail.reverse();
+
+    self.postMessage({
+      id, start, odds, count,
+      last: lastIdx >= 0 ? start + 2 * lastIdx : 0,
+      tail,
+      text: parts && parts.length ? parts.join(" ") + " " : ""
+    });
+  };
+}
+
+/* =============================================================================================
+   Settings and saved place
+   ============================================================================================= */
+const SEG = 1 << 20;                 // odd numbers per job (about a 2-million-wide range)
+const KEEP = 64;                     // primes per display row (as in the desktop app)
+const MAX = 9e15;                    // largest exact whole number in JavaScript is about 9.007e15
+const KEY = "veryLargePrimesParallel.v1";
+const CORES = Math.max(1, Math.min(64, navigator.hardwareConcurrency || 4));
+
+const $ = id => document.getElementById(id);
+const primeEl = $("prime-box"), countEl = $("count"), timeEl = $("time"), rateEl = $("rate");
+const procsEl = $("procs"), procsLabel = $("procs-label");
+const fileChk = $("chk-file"), fileLabel = $("file-label"), displayChk = $("chk-display");
+const canvas = $("grid"), ctx = canvas.getContext("2d"), msgEl = $("msg"), helpEl = $("help");
+
+let st = loadState();                // committed place: next candidate, last prime, count, elapsedMs
+let durable = { ...st };             // what is safe to save (file writes have caught up)
+
+function loadState() {
+  try {
+    const s = JSON.parse(localStorage.getItem(KEY));
+    if (s && Number.isFinite(s.next) && Number.isFinite(s.count)) {
+      return { next: s.next, last: s.last || 0, count: s.count, elapsedMs: s.elapsedMs || 0,
+               procs: s.procs, display: s.display };
+    }
+  } catch (e) { /* ignore */ }
+  return { next: 2, last: 0, count: 0, elapsedMs: 0 };
+}
+
+function save() {
+  const snap = running ? { ...durable, elapsedMs: elapsedNow() } : { ...st };
+  snap.procs = wanted; snap.display = displayChk.checked;
+  try { localStorage.setItem(KEY, JSON.stringify(snap)); } catch (e) { /* storage blocked */ }
+}
+
+/* =============================================================================================
+   Worker pool
+   ============================================================================================= */
+const workerUrl = (() => {
+  try {
+    return URL.createObjectURL(new Blob(["(" + sieveWorker.toString() + ")(self);"], { type: "text/javascript" }));
+  } catch (e) { return null; }
+})();
+let useInPage = !workerUrl;
+
+function makeInPageWorker() {        // same interface as a Worker, runs on the page
+  let dead = false;
+  const outer = { onmessage: null, terminate() { dead = true; } };
+  const inner = { onmessage: null, postMessage(d) { if (!dead && outer.onmessage) outer.onmessage({ data: d }); } };
+  sieveWorker(inner);
+  outer.postMessage = d => setTimeout(() => { if (!dead) inner.onmessage({ data: d }); }, 0);
+  return outer;
+}
+
+let running = false, workers = [], wanted = CORES;
+let issueNext = 3, nextId = 0, commitId = 0, results = new Map();
+let latestTail = null, shownTail = null;
+
+function newWorker() {
+  let w;
+  if (!useInPage) {
+    try { w = new Worker(workerUrl); }
+    catch (e) { useInPage = true; }
+  }
+  if (useInPage) w = makeInPageWorker();
+  w.busy = false;
+  w.onmessage = ev => onResult(w, ev.data);
+  w.onerror = () => { if (!useInPage) { useInPage = true; restartAfterError(); } };
+  workers.push(w);
+  return w;
+}
+
+function restartAfterError() {       // worker blocked (e.g. strict file:// rules): fall back
+  if (!running) return;
+  workers.forEach(w => w.terminate()); workers = [];
+  results.clear(); issueNext = st.next; nextId = commitId = 0;
+  pump();
+}
+
+function send(w) {
+  w.busy = true;
+  w.postMessage({ id: nextId++, start: issueNext, odds: SEG, keep: KEEP, text: fileOn });
+  issueNext += 2 * SEG;
+}
+
+function pump() {
+  if (!running) return;
+  const limit = useInPage ? 1 : wanted;
+  // Don't run too far ahead of the in-order commit or of the file writer.
+  if (results.size > 4 * limit || pendingWrites > 6) return;
+  for (const w of workers) if (!w.busy && issueNext <= MAX) send(w);
+  while (workers.length < limit && issueNext <= MAX) send(newWorker());
+}
+
+function onResult(w, r) {
+  if (!running) return;
+  w.busy = false;
+  results.set(r.id, r);
+  commit();
+  const limit = useInPage ? 1 : wanted;
+  if (workers.length > limit) { w.terminate(); workers = workers.filter(x => x !== w); }
+  if (issueNext > MAX && results.size === 0 && workers.every(x => !x.busy)) {
+    stop(); document.title = "Reached the largest number this page can count exactly";
+    return;
+  }
+  pump();
+}
+
+function commit() {
+  while (results.has(commitId)) {
+    const r = results.get(commitId);
+    results.delete(commitId); commitId++;
+    st.count += r.count;
+    if (r.count) st.last = r.last;
+    st.next = r.start + 2 * r.odds;
+    if (r.tail.length) latestTail = r.tail;
+    const snap = { next: st.next, last: st.last, count: st.count };
+    if (fileOn) writeText(r.text, snap); else durable = snap;
+  }
+}
+
+/* =============================================================================================
+   File output (File System Access API: Chrome / Edge)
+   ============================================================================================= */
+let fileHandle = null, writable = null, fileOn = false, writeChain = Promise.resolve(), pendingWrites = 0;
+
+if (!window.showSaveFilePicker) {
+  fileChk.disabled = true; fileLabel.classList.add("disabled");
+  fileLabel.title = "Writing to a file needs Chrome or Edge";
+}
+
+async function chooseFile() {
+  try {
+    fileHandle = await window.showSaveFilePicker({
+      suggestedName: "Primes.txt",
+      types: [{ description: "Text file", accept: { "text/plain": [".txt"] } }]
+    });
+    fileChk.checked = true;
+  } catch (e) {
+    fileHandle = null; fileChk.checked = false;
+  }
+}
+
+function writeText(text, snap) {
+  pendingWrites++;
+  writeChain = writeChain
+    .then(() => (text && writable ? writable.write(text) : null))
+    .then(() => { durable = snap; })
+    .catch(err => { fileOn = false; document.title = "Could not write the file: " + err.message; })
+    .finally(() => { pendingWrites--; pump(); });
+}
+
+/* =============================================================================================
+   Start / stop
+   ============================================================================================= */
+let baseElapsed = 0, startT = 0, rateT = 0, rateCount = 0, lastSave = 0, tickTimer = 0, rowTimer = 0, starting = false;
+
+function elapsedNow() { return running ? baseElapsed + (performance.now() - startT) : st.elapsedMs; }
+
+async function start() {
+  if (running || starting) return;
+  starting = true;
+  fileOn = false;
+  if (fileChk.checked && fileHandle) {
+    try {
+      writable = await fileHandle.createWritable({ keepExistingData: true });
+      await writable.seek((await fileHandle.getFile()).size);     // append
+      fileOn = true;
+    } catch (e) {
+      writable = null; fileChk.checked = false;
+      alert("Could not open the file for writing:\n" + e.message);
+    }
+  }
+  starting = false;
+
+  running = true;
+  fileChk.disabled = true; fileLabel.classList.add("disabled");
+  document.title = "Click to Stop Generating Prime Numbers Parallel";
+  msgEl.style.display = "none";
+
+  if (st.next <= 2) {                 // 2 is the only even prime; the sieve does odd numbers
+    st.count += 1; st.last = 2; st.next = 3;
+    const snap = { next: 3, last: 2, count: st.count };
+    if (fileOn) writeText("2 ", snap); else durable = snap;
+  }
+  if (st.next % 2 === 0) st.next += 1;
+  durable = { next: st.next, last: st.last, count: st.count };
+
+  issueNext = st.next; nextId = 0; commitId = 0; results.clear();
+  baseElapsed = st.elapsedMs; startT = rateT = lastSave = performance.now(); rateCount = st.count;
+  tickTimer = setInterval(tick, 250);
+  rowTimer = setInterval(addRow, 120);
+  pump();
+}
+
+async function stop() {
+  if (!running) return;
+  st.elapsedMs = elapsedNow();
+  running = false;
+  workers.forEach(w => w.terminate()); workers = []; results.clear();
+  clearInterval(tickTimer); clearInterval(rowTimer);
+  document.title = "Click to Generate Prime Numbers Parallel";
+  showNumbers();
+  await writeChain;                   // let committed primes finish going to the file
+  if (writable) { try { await writable.close(); } catch (e) { /* ignore */ } writable = null; }
+  fileOn = false;
+  if (window.showSaveFilePicker) { fileChk.disabled = false; fileLabel.classList.remove("disabled"); }
+  save();
+}
+
+function toggle() { running ? stop() : start(); }
+
+/* =============================================================================================
+   Display
+   ============================================================================================= */
+const fmt = n => n.toLocaleString("en-US");
+
+function showNumbers() {
+  primeEl.textContent = fmt(st.last);
+  countEl.textContent = fmt(st.count);
+  timeEl.textContent = timeText(elapsedNow());
+}
+
+function timeText(ms) {
+  const t = Math.floor(ms / 1000);
+  const p = (v, n) => String(v).padStart(n, "0");
+  return p(Math.floor(t / 86400), 3) + "." + p(Math.floor(t / 3600) % 24, 2) + ":" +
+         p(Math.floor(t / 60) % 60, 2) + ":" + p(t % 60, 2);
+}
+
+function tick() {
+  const now = performance.now();
+  showNumbers();
+  if (now - rateT >= 1000) {
+    rateEl.textContent = fmt(Math.round((st.count - rateCount) * 1000 / (now - rateT)));
+    rateCount = st.count; rateT = now;
+  }
+  if (now - lastSave >= 2000) { save(); lastSave = now; }
+}
+
+// Scrolling grid of primes: each row is the newest primes of the latest finished segment.
+const MAX_ROWS = 400;
+let rows = [], dirty = true;
+const FONT_PX = 13, LINE_H = 16;
+
+function addRow() {
+  if (!displayChk.checked || !latestTail || latestTail === shownTail) return;
+  shownTail = latestTail;
+  rows.push(latestTail.map(fmt));
+  if (rows.length > MAX_ROWS) rows.splice(0, rows.length - MAX_ROWS);
+  dirty = true;
+}
+
+function draw() {
+  requestAnimationFrame(draw);
+  if (!dirty) return;
+  dirty = false;
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = "#000"; ctx.fillRect(0, 0, w, h);
+  if (!displayChk.checked || !rows.length) return;
+
+  ctx.font = FONT_PX + "px Consolas, 'Cascadia Mono', 'Courier New', monospace";
+  ctx.textBaseline = "top";
+  ctx.fillStyle = "#ffff00";
+  const widest = rows[rows.length - 1].reduce((a, s) => Math.max(a, s.length), 1);
+  const colW = ctx.measureText("0".repeat(widest + 3)).width;
+  const cols = Math.max(1, Math.floor((w - 4) / colW));
+  const visible = Math.max(1, Math.floor((h - 4) / LINE_H));
+  const first = Math.max(0, rows.length - visible);
+  let y = 3;
+  for (let i = first; i < rows.length; i++, y += LINE_H) {
+    const row = rows[i];
+    for (let c = 0; c < cols && c < row.length; c++) ctx.fillText(row[c], 3 + c * colW, y);
+  }
+}
+
+/* =============================================================================================
+   Controls
+   ============================================================================================= */
+procsEl.max = String(CORES);
+wanted = Math.min(CORES, Math.max(1, st.procs || CORES));
+procsEl.value = String(wanted);
+if (st.display === false) displayChk.checked = false;
+
+function setProcs(n) {
+  wanted = Math.min(CORES, Math.max(1, n));
+  procsEl.value = String(wanted);
+  procsLabel.textContent = "Processors: " + wanted;
+  pump();
+  save();
+}
+procsEl.addEventListener("input", () => setProcs(+procsEl.value));
+
+displayChk.addEventListener("change", () => { dirty = true; save(); });
+fileChk.addEventListener("change", async () => {
+  if (fileChk.checked) await chooseFile(); else fileHandle = null;
+});
+
+primeEl.addEventListener("click", toggle);
+$("grid-wrap").addEventListener("click", toggle);
+
+function setHelp(open) { helpEl.classList.toggle("open", open); }
+$("help-btn").addEventListener("click", () => setHelp(true));
+$("btn-close").addEventListener("click", () => setHelp(false));
+helpEl.addEventListener("click", e => { if (e.target === helpEl) setHelp(false); });
+
+async function reset() {
+  if (!confirm("Reset back to zero? This clears the saved place, count and running time.")) return;
+  await stop();
+  st = { next: 2, last: 0, count: 0, elapsedMs: 0 };
+  durable = { ...st };
+  rows = []; latestTail = shownTail = null; dirty = true;
+  rateEl.textContent = "0";
+  msgEl.style.display = "";
+  showNumbers(); save();
+}
+
+document.addEventListener("keydown", e => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.target instanceof HTMLInputElement && e.target.type === "range" && e.key.startsWith("Arrow")) return;
+  const helpOpen = helpEl.classList.contains("open");
+  const k = e.key;
+  if (k === "?" || k === "h" || k === "H") { setHelp(!helpOpen); e.preventDefault(); return; }
+  if (k === "Escape") { setHelp(false); return; }
+  if (helpOpen) return;
+  if (k === " " || k === "Enter") { toggle(); e.preventDefault(); }
+  else if (k === "+" || k === "=") setProcs(wanted + 1);
+  else if (k === "-" || k === "_") setProcs(wanted - 1);
+  else if (k === "d" || k === "D") { displayChk.checked = !displayChk.checked; dirty = true; save(); }
+  else if ((k === "f" || k === "F") && !fileChk.disabled) {
+    if (fileChk.checked) { fileChk.checked = false; fileHandle = null; } else chooseFile();
+  }
+  else if (k === "r" || k === "R") reset();
+});
+
+// ---- progress.json import / export (same format as the desktop app) ----
+function isPrimeSmall(n) {
+  if (n < 2) return false;
+  if (n % 2 === 0) return n === 2;
+  for (let d = 3; d * d <= n; d += 2) if (n % d === 0) return false;
+  return true;
+}
+
+$("btn-import").addEventListener("click", () => $("import-file").click());
+$("import-file").addEventListener("change", async ev => {
+  const f = ev.target.files[0]; ev.target.value = "";
+  if (!f) return;
+  try {
+    const j = JSON.parse(await f.text());
+    const num = v => Number(String(v ?? "").replace(/[^0-9]/g, "") || "NaN");
+    const count = num(j.PrimeCount), last = num(j.LastCandidate);
+    let next = num(j.NextCandidate);
+    if (!Number.isFinite(count) || !Number.isFinite(last)) throw new Error("PrimeCount / LastCandidate missing");
+    if (!(next >= 2)) next = count === 0 || last < 2 ? 2 : (isPrimeSmall(last) ? last + 1 : last);
+    if (next > MAX) throw new Error("That place is beyond what this page can count exactly");
+    await stop();
+    st = { next, last, count, elapsedMs: Math.floor((Number(j.ElapsedTicks) || 0) / 10000) };
+    durable = { ...st };
+    rows = []; latestTail = shownTail = null; dirty = true;
+    showNumbers(); save(); setHelp(false);
+  } catch (e) {
+    alert("Could not read that progress file:\n" + e.message);
+  }
+});
+
+$("btn-export").addEventListener("click", () => {
+  const s = running ? { ...durable, elapsedMs: elapsedNow() } : st;
+  const json = JSON.stringify({
+    LastCandidate: String(s.last), NextCandidate: String(s.next),
+    PrimeCount: String(s.count), ElapsedTicks: Math.floor(s.elapsedMs) * 10000
+  });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+  a.download = "progress.json";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+
+window.addEventListener("resize", () => { dirty = true; });
+window.addEventListener("pagehide", save);
+document.addEventListener("visibilitychange", () => { if (document.hidden) save(); });
+
+procsLabel.textContent = "Processors: " + wanted;
+showNumbers();
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>
