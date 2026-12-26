@@ -165,17 +165,21 @@
 "use strict";
 
 /* =============================================================================================
-   Sieve worker. Each job sieves one segment of SEG odd numbers (start, start+2, ...) with a
+   Sieve worker. Each job sieves one segment of odd numbers (start, start+2, ...) with a
    segmented Sieve of Eratosthenes. Jobs are independent, so one worker per "processor" runs in
    parallel; the page commits finished segments strictly in order, so the saved place is exact.
    The same code also runs on the page itself if the browser refuses to create workers.
    ============================================================================================= */
 function sieveWorker(self) {
-  let base = new Uint32Array(0), baseLimit = 0, buf = null;
+  let base = new Uint32Array(0), baseLimit = 0, buf = null, words = null, next = null;
+  const BLOCK = 1 << 18;                            // sieve this much at a time so it stays in fast memory
+  const WHEEL = 3 * 5 * 7 * 11 * 13, WHEEL_PRIMES = 5;
+  const wheel = new Uint8Array(WHEEL * 2);          // ready-made pattern for 3, 5, 7, 11 and 13
+  for (const p of [3, 5, 7, 11, 13]) for (let i = (p - 1) / 2; i < wheel.length; i += p) wheel[i] = 1;
 
   function ensureBase(limit) {                      // odd primes 3, 5, 7, ... up to limit
     if (limit <= baseLimit) return;
-    const lim = Math.max(limit, baseLimit * 2, 65536);
+    const lim = Math.max(limit, Math.floor(baseLimit * 1.1), 65536);
     const size = Math.floor(lim / 2) + 1;           // index i stands for 2i + 1
     const c = new Uint8Array(size);
     const out = [];
@@ -186,35 +190,75 @@ function sieveWorker(self) {
       for (let j = (p * p - 1) / 2; j < size; j += p) c[j] = 1;
     }
     base = Uint32Array.from(out);
+    next = new Int32Array(base.length);
     baseLimit = lim;
   }
 
+  // Where each base prime first lands in this job. Returns how many base primes are needed.
+  function findStarts(start, hi, odds) {
+    const n = base.length;
+    let k = WHEEL_PRIMES;
+    for (; k < n; k++) {
+      const p = base[k], pp = p * p;
+      if (pp > hi) break;
+      if (pp >= start) { next[k] = (pp - start) / 2; continue; }
+      const r = start - Math.floor(start / p) * p;  // start % p, but much quicker for huge numbers
+      let d = r === 0 ? 0 : p - r;
+      if (d & 1) d += p;
+      next[k] = d >>> 1;
+    }
+    return k;
+  }
+
+  function cross(used, odds) {
+    const b = buf, nx = next, ps = base;
+    let small = WHEEL_PRIMES;
+    while (small < used && ps[small] < BLOCK) small++;
+    for (let from = 0; from < odds; from += BLOCK) {
+      const to = Math.min(odds, from + BLOCK);
+      for (let k = WHEEL_PRIMES; k < small; k++) {
+        const p = ps[k]; let i = nx[k];
+        for (; i < to; i += p) b[i] = 1;
+        nx[k] = i;
+      }
+    }
+    for (let k = small; k < used; k++) {
+      const p = ps[k];
+      for (let i = nx[k]; i < odds; i += p) b[i] = 1;
+    }
+  }
+
+  function countPrimes(odds) {                      // add up the crossed-out marks four at a time
+    let crossed = 0;
+    const n = odds >> 2, w = words;
+    for (let i = 0; i < n;) {
+      let sum = 0;
+      const stop = Math.min(n, i + 255);
+      for (; i < stop; i++) sum = (sum + w[i]) | 0;
+      crossed += (sum & 255) + ((sum >>> 8) & 255) + ((sum >>> 16) & 255) + (sum >>> 24);
+    }
+    return odds - crossed;
+  }
+
   self.onmessage = function (ev) {
-    const { id, start, odds, keep, text } = ev.data;
-    if (!buf || buf.length < odds) buf = new Uint8Array(odds); else buf.fill(0, 0, odds);
+    const { id, start, odds, keep, text } = ev.data;    // odds is always a multiple of 4
+    if (!buf || buf.length !== odds) { buf = new Uint8Array(odds); words = new Int32Array(buf.buffer); }
     const hi = start + 2 * (odds - 1);
     ensureBase(Math.floor(Math.sqrt(hi)) + 2);
 
-    for (let k = 0; k < base.length; k++) {
-      const p = base[k], pp = p * p;
-      if (pp > hi) break;
-      let first;
-      if (pp >= start) first = pp;
-      else {
-        const r = start % p;
-        first = r === 0 ? start : start + (p - r);
-        if (first % 2 === 0) first += p;
-      }
-      for (let i = (first - start) / 2; i < odds; i += p) buf[i] = 1;
-    }
+    const off = ((start - 1) / 2) % WHEEL;
+    const pattern = wheel.subarray(off, off + WHEEL);
+    buf.set(pattern.subarray(0, Math.min(WHEEL, odds)));
+    for (let done = WHEEL; done < odds; done *= 2) buf.copyWithin(done, 0, Math.min(done, odds - done));
+    if (start <= 13) for (const p of [3, 5, 7, 11, 13]) if (p >= start) buf[(p - start) / 2] = 0;
 
-    let count = 0, lastIdx = -1, parts = text ? [] : null;
-    for (let j = 0; j < odds; j++) {
-      if (buf[j] === 0) {
-        count++; lastIdx = j;
-        if (parts) parts.push(start + 2 * j);
-      }
-    }
+    cross(findStarts(start, hi, odds), odds);
+
+    const count = countPrimes(odds);
+    let lastIdx = odds - 1;
+    while (lastIdx >= 0 && buf[lastIdx]) lastIdx--;
+    const parts = text ? [] : null;
+    if (parts) for (let j = 0; j < odds; j++) if (buf[j] === 0) parts.push(start + 2 * j);
     const tail = [];
     for (let j = lastIdx; j >= 0 && tail.length < keep; j--) if (buf[j] === 0) tail.push(start + 2 * j);
     tail.reverse();
@@ -231,7 +275,9 @@ function sieveWorker(self) {
 /* =============================================================================================
    Settings and saved place
    ============================================================================================= */
-const SEG = 1 << 20;                 // odd numbers per job (about a 2-million-wide range)
+// Odd numbers per job. Every job has a fixed setup cost that grows with the size of the numbers, so
+// jobs get bigger far from zero. Writing files keeps small jobs, so the text comes in modest pieces.
+const jobSize = start => (start < 1e11 || fileOn || useInPage) ? 1 << 20 : 1 << 23;
 const KEEP = 64;                     // primes per display row (as in the desktop app)
 const MAX = 9e15;                    // largest exact whole number in JavaScript is about 9.007e15
 const KEY = "veryLargePrimesParallel.v1";
@@ -311,8 +357,9 @@ function restartWorkers() {
 
 function send(w) {
   w.busy = true;
-  w.postMessage({ id: nextId++, start: issueNext, odds: SEG, keep: KEEP, text: fileOn });
-  issueNext += 2 * SEG;
+  const odds = jobSize(issueNext);
+  w.postMessage({ id: nextId++, start: issueNext, odds, keep: KEEP, text: fileOn });
+  issueNext += 2 * odds;
 }
 
 // Cool runs half the chosen processors, steadily. (Resting each one between jobs instead can make the
