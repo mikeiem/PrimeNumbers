@@ -35,7 +35,7 @@
   #prime-box:hover { border-color: #fff; background: #0d0d00; }
   .procs label { font-size: clamp(14px, 1.15vw, 20px); }
   .procs input[type=range] { width: 100%; margin-top: 12px; accent-color: #3a8eea; cursor: pointer; }
-  .checks { gap: 10px; }
+  .checks { gap: 6px; }
   .checks label { display: flex; align-items: center; gap: 8px; font-size: clamp(14px, 1.1vw, 20px); cursor: pointer; white-space: nowrap; }
   .checks input { width: 16px; height: 16px; cursor: pointer; accent-color: #3a8eea; }
   .checks label.disabled { opacity: .45; cursor: not-allowed; }
@@ -91,6 +91,9 @@
     .procs input[type=range] { flex: 1; min-width: 0; margin: 0; }
     .checks { gap: 10px; }
     .checks label { gap: 4px; min-height: 32px; }
+    .checks label.unsupported { display: none; }   /* no room for a box this browser can't use */
+    .has-file .procs { flex-basis: 34%; }
+    .has-file .checks { flex-basis: 42%; flex-wrap: wrap; column-gap: 8px; row-gap: 0; }
     .checks input { width: 15px; height: 15px; margin: 0; }
     .title { font-size: clamp(10px, 1.7vw, 14px); letter-spacing: -.1px; }
     .value { font-size: clamp(14px, 2.1vw, 19px); margin-top: 1px; line-height: 1.25; }
@@ -108,6 +111,7 @@
   <div class="checks">
     <label id="file-label" title="Also write every prime to text files in a folder you pick (Chrome / Edge)"><input type="checkbox" id="chk-file"> File</label>
     <label><input type="checkbox" id="chk-display" checked> Display</label>
+    <label title="Rest between bursts of work: about half the speed, much less heat and fan noise"><input type="checkbox" id="chk-cool"> Cool</label>
   </div>
   <div class="prime-cell">
     <div class="title">Prime Number</div>
@@ -138,8 +142,9 @@
     <table>
       <tr><td>Click Prime Number box</td><td>Start or stop (clicking the scrolling numbers works too)</td></tr>
       <tr><td><kbd>Space</kbd> / <kbd>Enter</kbd></td><td>Start or stop</td></tr>
-      <tr><td>Processors slider, <kbd>+</kbd> / <kbd>&minus;</kbd></td><td>How many CPU cores to use; changes take effect while running</td></tr>
+      <tr><td>Processors slider, <kbd>+</kbd> / <kbd>&minus;</kbd></td><td>How many CPU cores to use. Starts at half; more is faster but hotter. Changes take effect while running</td></tr>
       <tr><td>Display, <kbd>D</kbd></td><td>Show or hide the scrolling primes</td></tr>
+      <tr><td>Cool, <kbd>C</kbd></td><td>Rest between bursts of work: about half the speed, with less heat, fan noise and battery use</td></tr>
       <tr><td>File, <kbd>F</kbd></td><td>Also write every prime to text files (Primes-000001.txt, Primes-000002.txt, &hellip;) in a folder you pick. Chrome and Edge only; tick it before starting</td></tr>
       <tr><td><kbd>R</kbd></td><td>Reset back to zero (asks first)</td></tr>
       <tr><td><kbd>?</kbd> / <kbd>H</kbd>, <kbd>Esc</kbd></td><td>Show / close this help</td></tr>
@@ -235,7 +240,7 @@ const CORES = Math.max(1, Math.min(64, navigator.hardwareConcurrency || 4));
 const $ = id => document.getElementById(id);
 const primeEl = $("prime-box"), countEl = $("count"), timeEl = $("time"), rateEl = $("rate");
 const procsEl = $("procs"), procsLabel = $("procs-label");
-const fileChk = $("chk-file"), fileLabel = $("file-label"), displayChk = $("chk-display");
+const fileChk = $("chk-file"), fileLabel = $("file-label"), displayChk = $("chk-display"), coolChk = $("chk-cool");
 const canvas = $("grid"), ctx = canvas.getContext("2d"), msgEl = $("msg"), helpEl = $("help");
 
 let st = loadState();                // committed place: next candidate, last prime, count, elapsedMs
@@ -246,7 +251,7 @@ function loadState() {
     const s = JSON.parse(localStorage.getItem(KEY));
     if (s && Number.isFinite(s.next) && Number.isFinite(s.count)) {
       return { next: s.next, last: s.last || 0, count: s.count, elapsedMs: s.elapsedMs || 0,
-               procs: s.procs, display: s.display };
+               procs: s.procs, display: s.display, cool: s.cool };
     }
   } catch (e) { /* ignore */ }
   return { next: 2, last: 0, count: 0, elapsedMs: 0 };
@@ -254,7 +259,7 @@ function loadState() {
 
 function save() {
   const snap = running ? { ...durable, elapsedMs: elapsedNow() } : { ...st };
-  snap.procs = wanted; snap.display = displayChk.checked;
+  snap.procs = wanted; snap.display = displayChk.checked; snap.cool = coolChk.checked;
   try { localStorage.setItem(KEY, JSON.stringify(snap)); } catch (e) { /* storage blocked */ }
 }
 
@@ -303,7 +308,7 @@ function restartAfterError() {       // worker blocked (e.g. strict file:// rule
 }
 
 function send(w) {
-  w.busy = true;
+  w.busy = true; w.sentAt = performance.now();
   w.postMessage({ id: nextId++, start: issueNext, odds: SEG, keep: KEEP, text: fileOn });
   issueNext += 2 * SEG;
 }
@@ -313,13 +318,20 @@ function pump() {
   const limit = useInPage ? 1 : wanted;
   // Don't run too far ahead of the in-order commit or of the file writer.
   if (results.size > 4 * limit || pendingWrites > 6) return;
-  for (const w of workers) if (!w.busy && issueNext <= MAX) send(w);
+  for (const w of workers) if (!w.busy && !w.resting && issueNext <= MAX) send(w);
   while (workers.length < limit && issueNext <= MAX) send(newWorker());
+}
+
+// Cool: after each job a worker rests as long as the job took, so each core is idle about half the time.
+function rest(w) {
+  w.resting = true;
+  setTimeout(() => { w.resting = false; pump(); }, Math.min(500, Math.max(4, performance.now() - w.sentAt)));
 }
 
 function onResult(w, r) {
   if (!running) return;
   w.busy = false;
+  if (coolChk.checked) rest(w);
   results.set(r.id, r);
   commit();
   const limit = useInPage ? 1 : wanted;
@@ -357,9 +369,11 @@ let partNo = 1, partBytes = 0, partOpened = 0, pendingSnap = null;
 const PART_MAX_BYTES = 256 * 1024 * 1024, PART_MAX_MS = 5000;
 
 if (!window.showDirectoryPicker) {
-  fileChk.disabled = true; fileLabel.classList.add("disabled");
+  fileChk.disabled = true; fileLabel.classList.add("disabled", "unsupported");
   fileLabel.title = "Writing primes to files needs Chrome or Edge";
 }
+
+document.querySelector("header").classList.toggle("has-file", !!window.showDirectoryPicker);
 
 async function chooseFolder() {
   try {
@@ -570,7 +584,11 @@ function draw() {
    Controls
    ============================================================================================= */
 procsEl.max = String(CORES);
-wanted = Math.min(CORES, Math.max(1, st.procs || CORES));
+// Start at half the cores: laptops and phones get very hot with every core busy. Places saved before
+// Cool existed stored "all cores" without anyone choosing it, so those start at half once too.
+const HALF = Math.max(1, Math.round(CORES / 2));
+wanted = Math.min(CORES, Math.max(1, (st.cool !== undefined && st.procs) || HALF));
+coolChk.checked = st.cool === true;
 procsEl.value = String(wanted);
 if (st.display === false) displayChk.checked = false;
 
@@ -584,6 +602,11 @@ function setProcs(n) {
 procsEl.addEventListener("input", () => setProcs(+procsEl.value));
 
 displayChk.addEventListener("change", () => { dirty = true; save(); });
+function coolChanged() {              // switching off ends any rest right away
+  if (!coolChk.checked) workers.forEach(w => { w.resting = false; });
+  pump(); save();
+}
+coolChk.addEventListener("change", coolChanged);
 fileChk.addEventListener("change", async () => {
   if (fileChk.checked) await chooseFolder(); else dirHandle = null;
 });
@@ -619,6 +642,7 @@ document.addEventListener("keydown", e => {
   else if (k === "+" || k === "=") setProcs(wanted + 1);
   else if (k === "-" || k === "_") setProcs(wanted - 1);
   else if (k === "d" || k === "D") { displayChk.checked = !displayChk.checked; dirty = true; save(); }
+  else if (k === "c" || k === "C") { coolChk.checked = !coolChk.checked; coolChanged(); }
   else if ((k === "f" || k === "F") && !fileChk.disabled) {
     if (fileChk.checked) { fileChk.checked = false; dirHandle = null; } else chooseFolder();
   }
