@@ -111,7 +111,7 @@
   <div class="checks">
     <label id="file-label" title="Also write every prime to text files in a folder you pick (Chrome / Edge)"><input type="checkbox" id="chk-file"> File</label>
     <label><input type="checkbox" id="chk-display" checked> Display</label>
-    <label title="Use half the chosen processors: slower, but less heat and fan noise"><input type="checkbox" id="chk-cool"> Cool</label>
+    <label title="Use half the chosen processors: slower, but less heat and fan noise"><input type="checkbox" id="chk-cool" autocomplete="off"> Cool</label>
   </div>
   <div class="prime-cell">
     <div class="title">Prime Number</div>
@@ -142,7 +142,7 @@
     <table>
       <tr><td>Click Prime Number box</td><td>Start or stop (clicking the scrolling numbers works too)</td></tr>
       <tr><td><kbd>Space</kbd> / <kbd>Enter</kbd></td><td>Start or stop</td></tr>
-      <tr><td>Processors slider, <kbd>+</kbd> / <kbd>&minus;</kbd></td><td>How many CPU cores to use. Starts at half; more is faster but hotter. Changes take effect while running</td></tr>
+      <tr><td>Processors slider, <kbd>+</kbd> / <kbd>&minus;</kbd></td><td>How many CPU cores to use. Starts at full; fewer is slower but cooler. Changes take effect while running</td></tr>
       <tr><td>Display, <kbd>D</kbd></td><td>Show or hide the scrolling primes</td></tr>
       <tr><td>Cool, <kbd>C</kbd></td><td>Use half the processors chosen on the slider: slower, with less heat, fan noise and battery use</td></tr>
       <tr><td>File, <kbd>F</kbd></td><td>Also write every prime to text files (Primes-000001.txt, Primes-000002.txt, &hellip;) in a folder you pick. Chrome and Edge only; tick it before starting</td></tr>
@@ -277,7 +277,7 @@ function sieveWorker(self) {
    ============================================================================================= */
 // Odd numbers per job. Every job has a fixed setup cost that grows with the size of the numbers, so
 // jobs get bigger far from zero. Writing files keeps small jobs, so the text comes in modest pieces.
-const jobSize = start => (start < 1e11 || fileOn || useInPage) ? 1 << 20 : 1 << 23;
+const jobSize = start => (start < 1e11 || fileOn || useInPage) ? 1 << 20 : start < 5e13 ? 1 << 22 : 1 << 23;
 const KEEP = 64;                     // primes per display row (as in the desktop app)
 const MAX = 9e15;                    // largest exact whole number in JavaScript is about 9.007e15
 const KEY = "veryLargePrimesParallel.v1";
@@ -297,7 +297,7 @@ function loadState() {
     const s = JSON.parse(localStorage.getItem(KEY));
     if (s && Number.isFinite(s.next) && Number.isFinite(s.count)) {
       return { next: s.next, last: s.last || 0, count: s.count, elapsedMs: s.elapsedMs || 0,
-               procs: s.procs, display: s.display, cool: s.cool };
+               cores: s.cores, display: s.display };
     }
   } catch (e) { /* ignore */ }
   return { next: 2, last: 0, count: 0, elapsedMs: 0 };
@@ -305,7 +305,7 @@ function loadState() {
 
 function save() {
   const snap = running ? { ...durable, elapsedMs: elapsedNow() } : { ...st };
-  snap.procs = wanted; snap.display = displayChk.checked; snap.cool = coolChk.checked;
+  snap.cores = wanted; snap.display = displayChk.checked;
   try { localStorage.setItem(KEY, JSON.stringify(snap)); } catch (e) { /* storage blocked */ }
 }
 
@@ -339,7 +339,7 @@ function newWorker() {
     catch (e) { useInPage = true; }
   }
   if (useInPage) w = makeInPageWorker();
-  w.busy = false;
+  w.jobs = 0;
   w.onmessage = ev => onResult(w, ev.data);
   w.onerror = () => { if (!useInPage) { useInPage = true; restartWorkers(); } };
   workers.push(w);
@@ -356,7 +356,7 @@ function restartWorkers() {
 }
 
 function send(w) {
-  w.busy = true;
+  w.jobs++;
   const odds = jobSize(issueNext);
   w.postMessage({ id: nextId++, start: issueNext, odds, keep: KEEP, text: fileOn });
   issueNext += 2 * odds;
@@ -369,23 +369,27 @@ function workerLimit() {
   return coolChk.checked ? Math.max(1, Math.floor(wanted / 2)) : wanted;
 }
 
+const QUEUE = 2;
 function pump() {
   if (!running) return;
   const limit = workerLimit();
   // Don't run too far ahead of the in-order commit or of the file writer.
   if (results.size > 4 * limit || pendingWrites > 6) return;
-  for (const w of workers) if (!w.busy && issueNext <= MAX) send(w);
   while (workers.length < limit && issueNext <= MAX) send(newWorker());
+  // Each worker holds a spare job, so it never sits idle waiting for the page.
+  for (let depth = 1; depth <= QUEUE; depth++)
+    for (let i = 0; i < limit && i < workers.length; i++)
+      if (workers[i].jobs < depth && issueNext <= MAX) send(workers[i]);
 }
 
 function onResult(w, r) {
   if (!running || !workers.includes(w)) return;      // ignore a late answer from a replaced worker
-  w.busy = false;
+  w.jobs--;
   results.set(r.id, r);
   commit();
   const limit = workerLimit();
-  if (workers.length > limit) { w.terminate(); workers = workers.filter(x => x !== w); }
-  if (issueNext > MAX && results.size === 0 && workers.every(x => !x.busy)) {
+  if (w.jobs === 0 && workers.indexOf(w) >= limit) { w.terminate(); workers = workers.filter(x => x !== w); }
+  if (issueNext > MAX && results.size === 0 && workers.every(x => x.jobs === 0)) {
     stop(); document.title = "Reached the largest number this page can count exactly";
     return;
   }
@@ -633,11 +637,9 @@ function draw() {
    Controls
    ============================================================================================= */
 procsEl.max = String(CORES);
-// Start at half the cores: laptops and phones get very hot with every core busy. Places saved before
-// Cool existed stored "all cores" without anyone choosing it, so those start at half once too.
-const HALF = Math.max(1, Math.round(CORES / 2));
-wanted = Math.min(CORES, Math.max(1, (st.cool !== undefined && st.procs) || HALF));
-coolChk.checked = st.cool === true;
+// Full speed unless you choose otherwise. ("cores" replaced an older saved setting, "procs", which
+// for a while was set to half the processors without anyone choosing it.)
+wanted = Math.min(CORES, Math.max(1, st.cores || CORES));
 procsEl.value = String(wanted);
 if (st.display === false) displayChk.checked = false;
 
