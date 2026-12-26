@@ -73,9 +73,29 @@
   .card button:hover { border-color: #aaa; }
   kbd { border: 1px solid #555; border-bottom-width: 2px; border-radius: 4px; padding: 0 6px; background: #222; font-family: inherit; font-size: .9em; }
   @media (max-width: 1000px) {
-    header { grid-template-columns: 1fr 1fr; }
-    header > div { border-right: 0; border-bottom: 2px solid #400; }
-    header > div:nth-child(odd) { border-right: 4px solid var(--red); }
+    /* Phones and small windows: two slim rows, so the primes get the screen.
+       Row 1: processors, File + Display, running time.  Row 2: prime, count, per second. */
+    header { display: flex; flex-wrap: wrap; border-bottom-width: 3px; }
+    header > div { padding: 3px 6px; border-right-width: 3px; }
+    .procs { order: 1; flex: 0 0 43%; }
+    .checks { order: 2; flex: 0 0 33%; }
+    .time-box { order: 3; flex: 0 0 24%; }
+    .prime-cell { order: 4; flex: 0 0 35%; }
+    .count-cell { order: 5; flex: 0 0 38%; }
+    .rate-box { order: 6; flex: 0 0 27%; }
+    .prime-cell, .count-cell, .rate-box { border-top: 3px solid var(--red); }
+    header > .time-box { border-right: 0; }
+    header > .procs, header > .checks { flex-direction: row; align-items: center; min-height: 38px; }
+    .procs { gap: 8px; }
+    .procs label, .checks label { font-size: clamp(12px, 1.7vw, 15px); white-space: nowrap; }
+    .procs input[type=range] { flex: 1; min-width: 0; margin: 0; }
+    .checks { gap: 10px; }
+    .checks label { gap: 4px; min-height: 32px; }
+    .checks input { width: 15px; height: 15px; margin: 0; }
+    .title { font-size: clamp(10px, 1.7vw, 14px); letter-spacing: -.1px; }
+    .value { font-size: clamp(14px, 2.1vw, 19px); margin-top: 1px; line-height: 1.25; }
+    .time-box .value { font-size: clamp(12px, 1.9vw, 17px); }
+    #prime-box { padding: 1px 4px; margin-left: -2px; }
   }
 </style>
 </head>
@@ -86,22 +106,22 @@
     <input type="range" id="procs" min="1" max="4" value="4">
   </div>
   <div class="checks">
-    <label id="file-label" title="Also write every prime to a text file (Chrome / Edge)"><input type="checkbox" id="chk-file"> File</label>
+    <label id="file-label" title="Also write every prime to text files in a folder you pick (Chrome / Edge)"><input type="checkbox" id="chk-file"> File</label>
     <label><input type="checkbox" id="chk-display" checked> Display</label>
   </div>
-  <div>
+  <div class="prime-cell">
     <div class="title">Prime Number</div>
     <div class="value" id="prime-box" title="Click to start or stop">0</div>
   </div>
-  <div>
-    <div class="title">Number of Primes Generated</div>
+  <div class="count-cell">
+    <div class="title">Prime Numbers Generated</div>
     <div class="value" id="count">0</div>
   </div>
-  <div class="green">
+  <div class="green time-box">
     <div class="title">Running Time</div>
     <div class="value" id="time">000.00:00:00</div>
   </div>
-  <div class="green">
+  <div class="green rate-box">
     <div class="title">Primes per Second</div>
     <div class="value" id="rate">0</div>
   </div>
@@ -120,7 +140,7 @@
       <tr><td><kbd>Space</kbd> / <kbd>Enter</kbd></td><td>Start or stop</td></tr>
       <tr><td>Processors slider, <kbd>+</kbd> / <kbd>&minus;</kbd></td><td>How many CPU cores to use; changes take effect while running</td></tr>
       <tr><td>Display, <kbd>D</kbd></td><td>Show or hide the scrolling primes</td></tr>
-      <tr><td>File, <kbd>F</kbd></td><td>Also append every prime to a text file you pick (Chrome and Edge only; set it before starting)</td></tr>
+      <tr><td>File, <kbd>F</kbd></td><td>Also write every prime to text files (Primes-000001.txt, Primes-000002.txt, &hellip;) in a folder you pick. Chrome and Edge only; tick it before starting</td></tr>
       <tr><td><kbd>R</kbd></td><td>Reset back to zero (asks first)</td></tr>
       <tr><td><kbd>?</kbd> / <kbd>H</kbd>, <kbd>Esc</kbd></td><td>Show / close this help</td></tr>
     </table>
@@ -326,33 +346,75 @@ function commit() {
 
 /* =============================================================================================
    File output (File System Access API: Chrome / Edge)
+   Primes go into numbered files in a folder you pick: Primes-000001.txt, Primes-000002.txt, ...
+   Chrome only puts written text into a file when that file is closed, so each file is closed
+   after a few seconds (or 256 MB) and only then is your saved place moved forward. If the browser
+   closes mid-run, the files and the saved place still agree: nothing is missing or repeated.
    ============================================================================================= */
-let fileHandle = null, writable = null, fileOn = false, writeChain = Promise.resolve(), pendingWrites = 0;
+let dirHandle = null, writable = null, fileOn = false, fileError = null;
+let writeChain = Promise.resolve(), pendingWrites = 0;
+let partNo = 1, partBytes = 0, partOpened = 0, pendingSnap = null;
+const PART_MAX_BYTES = 256 * 1024 * 1024, PART_MAX_MS = 5000;
 
-if (!window.showSaveFilePicker) {
+if (!window.showDirectoryPicker) {
   fileChk.disabled = true; fileLabel.classList.add("disabled");
-  fileLabel.title = "Writing to a file needs Chrome or Edge";
+  fileLabel.title = "Writing primes to files needs Chrome or Edge";
 }
 
-async function chooseFile() {
+async function chooseFolder() {
   try {
-    fileHandle = await window.showSaveFilePicker({
-      suggestedName: "Primes.txt",
-      types: [{ description: "Text file", accept: { "text/plain": [".txt"] } }]
-    });
+    dirHandle = await window.showDirectoryPicker({ id: "primes", mode: "readwrite" });
     fileChk.checked = true;
   } catch (e) {
-    fileHandle = null; fileChk.checked = false;
+    dirHandle = null; fileChk.checked = false;
   }
+}
+
+const partName = n => "Primes-" + String(n).padStart(6, "0") + ".txt";
+
+async function findNextPart() {     // carry on after the highest-numbered file already there
+  let max = 0;
+  for await (const [name] of dirHandle.entries()) {
+    const m = /^Primes-(\d+)\.txt$/.exec(name);
+    if (m) max = Math.max(max, +m[1]);
+  }
+  if (max > 0) {                    // reuse an empty file left by a browser that closed mid-run
+    const f = await (await dirHandle.getFileHandle(partName(max))).getFile();
+    if (f.size === 0) return max;
+  }
+  return max + 1;
+}
+
+async function openPart() {
+  const fh = await dirHandle.getFileHandle(partName(partNo), { create: true });
+  writable = await fh.createWritable();
+  partBytes = 0; partOpened = performance.now();
+}
+
+async function closePart() {        // the file's text becomes real here; only then advance the place
+  if (!writable) return;
+  await writable.close();
+  writable = null; partNo++;
+  if (pendingSnap) { durable = pendingSnap; pendingSnap = null; save(); }
 }
 
 function writeText(text, snap) {
   pendingWrites++;
-  writeChain = writeChain
-    .then(() => (text && writable ? writable.write(text) : null))
-    .then(() => { durable = snap; })
-    .catch(err => { fileOn = false; document.title = "Could not write the file: " + err.message; })
-    .finally(() => { pendingWrites--; pump(); });
+  writeChain = writeChain.then(async () => {
+    if (fileError) return;
+    try {
+      if (!writable) await openPart();
+      if (text) { await writable.write(text); partBytes += text.length; }
+      pendingSnap = snap;
+      if (partBytes >= PART_MAX_BYTES || performance.now() - partOpened >= PART_MAX_MS) await closePart();
+    } catch (err) {
+      fileError = err;
+      setTimeout(() => {
+        stop();
+        alert("Could not write the prime files, so generation was stopped:\n" + err.message);
+      }, 0);
+    }
+  }).finally(() => { pendingWrites--; pump(); });
 }
 
 /* =============================================================================================
@@ -365,15 +427,19 @@ function elapsedNow() { return running ? baseElapsed + (performance.now() - star
 async function start() {
   if (running || starting) return;
   starting = true;
-  fileOn = false;
-  if (fileChk.checked && fileHandle) {
+  fileOn = false; fileError = null; pendingSnap = null;
+  if (fileChk.checked && dirHandle) {
     try {
-      writable = await fileHandle.createWritable({ keepExistingData: true });
-      await writable.seek((await fileHandle.getFile()).size);     // append
+      const opts = { mode: "readwrite" };
+      if ((await dirHandle.queryPermission(opts)) !== "granted" &&
+          (await dirHandle.requestPermission(opts)) !== "granted") {
+        throw new Error("Permission to write to that folder was not given.");
+      }
+      partNo = await findNextPart();
       fileOn = true;
     } catch (e) {
-      writable = null; fileChk.checked = false;
-      alert("Could not open the file for writing:\n" + e.message);
+      dirHandle = null; fileChk.checked = false;
+      alert("Could not use that folder for the prime files:\n" + e.message);
     }
   }
   starting = false;
@@ -383,13 +449,13 @@ async function start() {
   document.title = "Click to Stop Generating Prime Numbers Parallel";
   msgEl.style.display = "none";
 
+  if (st.next > 2 && st.next % 2 === 0) st.next += 1;
+  durable = { next: st.next, last: st.last, count: st.count };
   if (st.next <= 2) {                 // 2 is the only even prime; the sieve does odd numbers
     st.count += 1; st.last = 2; st.next = 3;
     const snap = { next: 3, last: 2, count: st.count };
     if (fileOn) writeText("2 ", snap); else durable = snap;
   }
-  if (st.next % 2 === 0) st.next += 1;
-  durable = { next: st.next, last: st.last, count: st.count };
 
   issueNext = st.next; nextId = 0; commitId = 0; results.clear();
   baseElapsed = st.elapsedMs; startT = rateT = lastSave = performance.now(); rateCount = st.count;
@@ -405,11 +471,14 @@ async function stop() {
   workers.forEach(w => w.terminate()); workers = []; results.clear();
   clearInterval(tickTimer); clearInterval(rowTimer);
   document.title = "Click to Generate Prime Numbers Parallel";
-  showNumbers();
   await writeChain;                   // let committed primes finish going to the file
-  if (writable) { try { await writable.close(); } catch (e) { /* ignore */ } writable = null; }
+  if (writable) { try { await closePart(); } catch (e) { fileError = fileError || e; } }
+  if (fileOn && fileError) {          // a write failed: go back to the last place the files reached
+    st = { ...durable, elapsedMs: st.elapsedMs };
+  }
   fileOn = false;
-  if (window.showSaveFilePicker) { fileChk.disabled = false; fileLabel.classList.remove("disabled"); }
+  if (window.showDirectoryPicker) { fileChk.disabled = false; fileLabel.classList.remove("disabled"); }
+  showNumbers();
   save();
 }
 
@@ -420,9 +489,20 @@ function toggle() { running ? stop() : start(); }
    ============================================================================================= */
 const fmt = n => n.toLocaleString("en-US");
 
+// Shrink a number only when it has grown too long for its box (checked when its length changes).
+function setFitted(el, text) {
+  const key = text.length + ":" + window.innerWidth;
+  el.textContent = text;
+  if (el.dataset.fit === key) return;
+  el.dataset.fit = key;
+  el.style.fontSize = "";
+  let px = parseFloat(getComputedStyle(el).fontSize);
+  while (el.scrollWidth > el.clientWidth && px > 9) { px -= 0.5; el.style.fontSize = px + "px"; }
+}
+
 function showNumbers() {
-  primeEl.textContent = fmt(st.last);
-  countEl.textContent = fmt(st.count);
+  setFitted(primeEl, fmt(st.last));
+  setFitted(countEl, fmt(st.count));
   timeEl.textContent = timeText(elapsedNow());
 }
 
@@ -446,7 +526,7 @@ function tick() {
 // Scrolling grid of primes: each row is the newest primes of the latest finished segment.
 const MAX_ROWS = 400;
 let rows = [], dirty = true;
-const FONT_PX = 13, LINE_H = 16;
+const phone = window.matchMedia("(max-width: 1000px)");
 
 function addRow() {
   if (!displayChk.checked || !latestTail || latestTail === shownTail) return;
@@ -469,12 +549,14 @@ function draw() {
   ctx.fillStyle = "#000"; ctx.fillRect(0, 0, w, h);
   if (!displayChk.checked || !rows.length) return;
 
-  ctx.font = FONT_PX + "px Consolas, 'Cascadia Mono', 'Courier New', monospace";
+  const small = phone.matches, FONT_PX = small ? 12 : 13, LINE_H = small ? 15 : 16;
+  ctx.font = FONT_PX + "px Consolas, 'Cascadia Mono', Menlo, 'Courier New', monospace";
   ctx.textBaseline = "top";
   ctx.fillStyle = "#ffff00";
   const widest = rows[rows.length - 1].reduce((a, s) => Math.max(a, s.length), 1);
-  const colW = ctx.measureText("0".repeat(widest + 3)).width;
+  let colW = ctx.measureText("0".repeat(widest)).width + ctx.measureText("0").width * (small ? 1.3 : 3);
   const cols = Math.max(1, Math.floor((w - 4) / colW));
+  if (small) colW = (w - 4) / cols;            // spread the columns over the full width
   const visible = Math.max(1, Math.floor((h - 4) / LINE_H));
   const first = Math.max(0, rows.length - visible);
   let y = 3;
@@ -503,7 +585,7 @@ procsEl.addEventListener("input", () => setProcs(+procsEl.value));
 
 displayChk.addEventListener("change", () => { dirty = true; save(); });
 fileChk.addEventListener("change", async () => {
-  if (fileChk.checked) await chooseFile(); else fileHandle = null;
+  if (fileChk.checked) await chooseFolder(); else dirHandle = null;
 });
 
 primeEl.addEventListener("click", toggle);
@@ -538,7 +620,7 @@ document.addEventListener("keydown", e => {
   else if (k === "-" || k === "_") setProcs(wanted - 1);
   else if (k === "d" || k === "D") { displayChk.checked = !displayChk.checked; dirty = true; save(); }
   else if ((k === "f" || k === "F") && !fileChk.disabled) {
-    if (fileChk.checked) { fileChk.checked = false; fileHandle = null; } else chooseFile();
+    if (fileChk.checked) { fileChk.checked = false; dirHandle = null; } else chooseFolder();
   }
   else if (k === "r" || k === "R") reset();
 });
@@ -586,7 +668,7 @@ $("btn-export").addEventListener("click", () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 });
 
-window.addEventListener("resize", () => { dirty = true; });
+window.addEventListener("resize", () => { dirty = true; showNumbers(); });
 window.addEventListener("pagehide", save);
 document.addEventListener("visibilitychange", () => { if (document.hidden) save(); });
 
