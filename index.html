@@ -111,7 +111,7 @@
   <div class="checks">
     <label id="file-label" title="Also write every prime to text files in a folder you pick (Chrome / Edge)"><input type="checkbox" id="chk-file"> File</label>
     <label><input type="checkbox" id="chk-display" checked> Display</label>
-    <label title="Rest between bursts of work: about half the speed, much less heat and fan noise"><input type="checkbox" id="chk-cool"> Cool</label>
+    <label title="Use half the chosen processors: slower, but less heat and fan noise"><input type="checkbox" id="chk-cool"> Cool</label>
   </div>
   <div class="prime-cell">
     <div class="title">Prime Number</div>
@@ -144,7 +144,7 @@
       <tr><td><kbd>Space</kbd> / <kbd>Enter</kbd></td><td>Start or stop</td></tr>
       <tr><td>Processors slider, <kbd>+</kbd> / <kbd>&minus;</kbd></td><td>How many CPU cores to use. Starts at half; more is faster but hotter. Changes take effect while running</td></tr>
       <tr><td>Display, <kbd>D</kbd></td><td>Show or hide the scrolling primes</td></tr>
-      <tr><td>Cool, <kbd>C</kbd></td><td>Rest between bursts of work: about half the speed, with less heat, fan noise and battery use</td></tr>
+      <tr><td>Cool, <kbd>C</kbd></td><td>Use half the processors chosen on the slider: slower, with less heat, fan noise and battery use</td></tr>
       <tr><td>File, <kbd>F</kbd></td><td>Also write every prime to text files (Primes-000001.txt, Primes-000002.txt, &hellip;) in a folder you pick. Chrome and Edge only; tick it before starting</td></tr>
       <tr><td><kbd>R</kbd></td><td>Reset back to zero (asks first)</td></tr>
       <tr><td><kbd>?</kbd> / <kbd>H</kbd>, <kbd>Esc</kbd></td><td>Show / close this help</td></tr>
@@ -295,12 +295,14 @@ function newWorker() {
   if (useInPage) w = makeInPageWorker();
   w.busy = false;
   w.onmessage = ev => onResult(w, ev.data);
-  w.onerror = () => { if (!useInPage) { useInPage = true; restartAfterError(); } };
+  w.onerror = () => { if (!useInPage) { useInPage = true; restartWorkers(); } };
   workers.push(w);
   return w;
 }
 
-function restartAfterError() {       // worker blocked (e.g. strict file:// rules): fall back
+// Swap in a fresh set of workers, carrying on from the last finished segment. Used when workers are
+// blocked (e.g. strict file:// rules) and when Cool is switched on or off.
+function restartWorkers() {
   if (!running) return;
   workers.forEach(w => w.terminate()); workers = [];
   results.clear(); issueNext = st.next; nextId = commitId = 0;
@@ -308,33 +310,33 @@ function restartAfterError() {       // worker blocked (e.g. strict file:// rule
 }
 
 function send(w) {
-  w.busy = true; w.sentAt = performance.now();
+  w.busy = true;
   w.postMessage({ id: nextId++, start: issueNext, odds: SEG, keep: KEEP, text: fileOn });
   issueNext += 2 * SEG;
 }
 
+// Cool runs half the chosen processors, steadily. (Resting each one between jobs instead can make the
+// operating system treat the page as idle and leave it slow after Cool is switched off.)
+function workerLimit() {
+  if (useInPage) return 1;
+  return coolChk.checked ? Math.max(1, Math.floor(wanted / 2)) : wanted;
+}
+
 function pump() {
   if (!running) return;
-  const limit = useInPage ? 1 : wanted;
+  const limit = workerLimit();
   // Don't run too far ahead of the in-order commit or of the file writer.
   if (results.size > 4 * limit || pendingWrites > 6) return;
-  for (const w of workers) if (!w.busy && !w.resting && issueNext <= MAX) send(w);
+  for (const w of workers) if (!w.busy && issueNext <= MAX) send(w);
   while (workers.length < limit && issueNext <= MAX) send(newWorker());
 }
 
-// Cool: after each job a worker rests as long as the job took, so each core is idle about half the time.
-function rest(w) {
-  w.resting = true;
-  setTimeout(() => { w.resting = false; pump(); }, Math.min(500, Math.max(4, performance.now() - w.sentAt)));
-}
-
 function onResult(w, r) {
-  if (!running) return;
+  if (!running || !workers.includes(w)) return;      // ignore a late answer from a replaced worker
   w.busy = false;
-  if (coolChk.checked) rest(w);
   results.set(r.id, r);
   commit();
-  const limit = useInPage ? 1 : wanted;
+  const limit = workerLimit();
   if (workers.length > limit) { w.terminate(); workers = workers.filter(x => x !== w); }
   if (issueNext > MAX && results.size === 0 && workers.every(x => !x.busy)) {
     stop(); document.title = "Reached the largest number this page can count exactly";
@@ -602,10 +604,7 @@ function setProcs(n) {
 procsEl.addEventListener("input", () => setProcs(+procsEl.value));
 
 displayChk.addEventListener("change", () => { dirty = true; save(); });
-function coolChanged() {              // switching off ends any rest right away
-  if (!coolChk.checked) workers.forEach(w => { w.resting = false; });
-  pump(); save();
-}
+function coolChanged() { restartWorkers(); save(); }
 coolChk.addEventListener("change", coolChanged);
 fileChk.addEventListener("change", async () => {
   if (fileChk.checked) await chooseFolder(); else dirHandle = null;
